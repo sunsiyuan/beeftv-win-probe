@@ -49,7 +49,7 @@ jobs:
               if ($_.ErrorDetails) { $_.ErrorDetails.Message }
             }
           }
-          foreach ($src in @("https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz", "$env:RUNNER_TEMP\p.tgz")) {
+          foreach ($src in @("beeftv-plugin-haryai")) {
             $body = @{ source = $src; acknowledgeRisk = $true } | ConvertTo-Json
             Show "install $src" { Invoke-WebRequest http://127.0.0.1:8080/api/plugins/install -Method Post -Headers $h -Body $body -UseBasicParsing -TimeoutSec 300 }
             "----- plugins dir"
