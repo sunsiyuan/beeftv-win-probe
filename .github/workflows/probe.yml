@@ -36,21 +36,30 @@ jobs:
           $tok = (Get-Content "$data\agent_owner_token" -Raw).Trim()
           $h = @{ "X-Beeftv-Owner" = $tok; "Content-Type" = "application/json" }
           Invoke-WebRequest https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz -OutFile "$env:RUNNER_TEMP\p.tgz"
-          foreach ($src in @("https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz", "$env:RUNNER_TEMP\p.tgz")) {
-            "===== install $src"
-            $body = @{ source = $src; acknowledgeRisk = $true } | ConvertTo-Json
+          function Show($label, $scriptblock) {
+            "===== $label"
             try {
-              $r = Invoke-WebRequest http://127.0.0.1:8080/api/plugins/install -Method Post -Headers $h -Body $body -UseBasicParsing -TimeoutSec 300
-              "HTTP $($r.StatusCode)"; $r.Content.Substring(0, [Math]::Min(1500, $r.Content.Length))
+              $r = & $scriptblock
+              "HTTP $($r.StatusCode) length $($r.RawContentLength)"
+              [string]$r.Content
             } catch {
               "FAILED: $($_.Exception.Message)"
+              $resp = $_.Exception.Response
+              if ($resp) { try { $resp.Content.ReadAsStringAsync().Result } catch {} }
               if ($_.ErrorDetails) { $_.ErrorDetails.Message }
             }
+          }
+          foreach ($src in @("https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz", "$env:RUNNER_TEMP\p.tgz")) {
+            $body = @{ source = $src; acknowledgeRisk = $true } | ConvertTo-Json
+            Show "install $src" { Invoke-WebRequest http://127.0.0.1:8080/api/plugins/install -Method Post -Headers $h -Body $body -UseBasicParsing -TimeoutSec 300 }
             "----- plugins dir"
             Get-ChildItem "$data\plugins" -Force -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime | Format-Table -AutoSize | Out-String
           }
-          "===== plugin list"
-          (Invoke-WebRequest http://127.0.0.1:8080/api/plugins -Headers $h -UseBasicParsing).Content | Select-String -Pattern "haryai" -AllMatches | ForEach-Object { $_.Line.Substring(0, [Math]::Min(1500, $_.Line.Length)) }
-          "===== server log (install lines)"
-          Get-Content server.out, server.err -ErrorAction SilentlyContinue | Select-String -Pattern "plugin|install|error|ERR" | Select-Object -Last 40 | ForEach-Object { $_.Line }
+          Show "plugin list" { Invoke-WebRequest http://127.0.0.1:8080/api/plugins -Headers $h -UseBasicParsing }
+          "===== data dir files"
+          Get-ChildItem $data -Recurse -File -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch "node_modules|partner-icons" } | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          "===== registry-like json"
+          Get-ChildItem "$data\plugins" -Filter *.json -File -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; (Get-Content $_.FullName -Raw).Substring(0, [Math]::Min(2000, (Get-Content $_.FullName -Raw).Length)) }
+          "===== server errors"
+          Get-Content server.out, server.err -ErrorAction SilentlyContinue | Select-String -Pattern "failed|error" | Select-Object -Last 20 | ForEach-Object { $_.Line }
           Stop-Process $p.Id -ErrorAction SilentlyContinue
