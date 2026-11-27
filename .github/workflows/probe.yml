@@ -1,0 +1,56 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build BeefTV backend
+        run: |
+          git clone --depth 1 https://github.com/glanderness/BeefTV b
+          git -C b log -1 --format='BeefTV %h %ci'
+          Get-Content b/VERSION
+          cd b/backend
+          $env:CGO_ENABLED = "1"
+          go build -o ..\..\beeftv-server.exe ./cmd/server
+      - name: Install the HaryAI plugin
+        run: |
+          $data = "$env:RUNNER_TEMP\bt-data"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:CANVAS_BACKEND_ADDR = "127.0.0.1:8080"
+          $env:CANVAS_BACKEND_DATA_DIR = $data
+          $env:CANVAS_LOCAL_MODE = "true"
+          $env:CANVAS_DATABASE_DRIVER = "sqlite"
+          $env:CANVAS_OFFICIAL_PLUGIN_DIR = "$PWD\b\plugin-packages"
+          $p = Start-Process .\beeftv-server.exe -PassThru -RedirectStandardOutput server.out -RedirectStandardError server.err
+          for ($i = 0; $i -lt 60; $i++) { try { Invoke-WebRequest http://127.0.0.1:8080/api/plugins -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 2 } }
+          $tok = (Get-Content "$data\agent_owner_token" -Raw).Trim()
+          $h = @{ "X-Beeftv-Owner" = $tok; "Content-Type" = "application/json" }
+          Invoke-WebRequest https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz -OutFile "$env:RUNNER_TEMP\p.tgz"
+          foreach ($src in @("https://haryai.com/dl/beeftv-plugin-haryai-0.1.0.tgz", "$env:RUNNER_TEMP\p.tgz")) {
+            "===== install $src"
+            $body = @{ source = $src; acknowledgeRisk = $true } | ConvertTo-Json
+            try {
+              $r = Invoke-WebRequest http://127.0.0.1:8080/api/plugins/install -Method Post -Headers $h -Body $body -UseBasicParsing -TimeoutSec 300
+              "HTTP $($r.StatusCode)"; $r.Content.Substring(0, [Math]::Min(1500, $r.Content.Length))
+            } catch {
+              "FAILED: $($_.Exception.Message)"
+              if ($_.ErrorDetails) { $_.ErrorDetails.Message }
+            }
+            "----- plugins dir"
+            Get-ChildItem "$data\plugins" -Force -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime | Format-Table -AutoSize | Out-String
+          }
+          "===== plugin list"
+          (Invoke-WebRequest http://127.0.0.1:8080/api/plugins -Headers $h -UseBasicParsing).Content | Select-String -Pattern "haryai" -AllMatches | ForEach-Object { $_.Line.Substring(0, [Math]::Min(1500, $_.Line.Length)) }
+          "===== server log (install lines)"
+          Get-Content server.out, server.err -ErrorAction SilentlyContinue | Select-String -Pattern "plugin|install|error|ERR" | Select-Object -Last 40 | ForEach-Object { $_.Line }
+          Stop-Process $p.Id -ErrorAction SilentlyContinue
